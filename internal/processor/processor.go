@@ -3,7 +3,6 @@ package processor
 import (
 	"context"
 	"errors"
-	"fmt"
 	"sync"
 
 	"github.com/bitmagnet-io/bitmagnet/internal/blocking"
@@ -28,14 +27,6 @@ type processor struct {
 	runner          classifier.Runner
 	dao             *dao.Query
 	blockingManager blocking.Manager
-}
-
-type MissingHashesError struct {
-	InfoHashes []protocol.ID
-}
-
-func (e MissingHashesError) Error() string {
-	return fmt.Sprintf("missing %d info hashes", len(e.InfoHashes))
 }
 
 func (c processor) Process(ctx context.Context, params MessageParams) error {
@@ -93,12 +84,9 @@ func (c processor) Process(ctx context.Context, params MessageParams) error {
 
 	tagsToAdd := make(map[protocol.ID]map[string]struct{})
 
-	failedHashes := make([]protocol.ID, 0, len(searchResult.MissingInfoHashes))
-	failedHashes = append(failedHashes, searchResult.MissingInfoHashes...)
-
-	if len(failedHashes) > 0 {
-		errs = append(errs, MissingHashesError{InfoHashes: failedHashes})
-	}
+	// Info hashes missing from the torrents table were deleted after the job was queued, so are skipped: retrying them
+	// can never succeed.
+	var failedHashes []protocol.ID
 
 	for _, torrent := range searchResult.Torrents {
 		wg.Add(1)
@@ -158,8 +146,11 @@ func (c processor) Process(ctx context.Context, params MessageParams) error {
 
 	wg.Wait()
 
+	// A batch whose torrents were all deleted by the classifier still has deletions to persist.
+	nothingToPersist := len(tcs) == 0 && len(infoHashesToDelete) == 0
+
 	if len(failedHashes) > 0 {
-		if len(tcs) == 0 {
+		if nothingToPersist {
 			return errors.Join(errs...)
 		}
 
@@ -180,7 +171,7 @@ func (c processor) Process(ctx context.Context, params MessageParams) error {
 		}
 	}
 
-	if len(tcs) == 0 {
+	if nothingToPersist {
 		return nil
 	}
 

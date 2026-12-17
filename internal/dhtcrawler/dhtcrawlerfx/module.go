@@ -25,7 +25,7 @@ func New() fx.Option {
 						if err != nil {
 							panic(err)
 						}
-						addrs = append(addrs, addr.AddrPort())
+						addrs = append(addrs, dhtcrawler.UnmappedAddrPort(addr))
 					}
 					return addrs
 				},

@@ -3,6 +3,7 @@ package dhtcrawler
 import (
 	"context"
 	"net"
+	"net/netip"
 	"time"
 
 	"github.com/bitmagnet-io/bitmagnet/internal/protocol/dht/ktable"
@@ -25,7 +26,7 @@ func (c *crawler) reseedBootstrapNodes(ctx context.Context) {
 				select {
 				case <-ctx.Done():
 					return
-				case c.nodesForPing.In() <- ktable.NewNode(ktable.ID{}, addr.AddrPort()):
+				case c.nodesForPing.In() <- ktable.NewNode(ktable.ID{}, UnmappedAddrPort(addr)):
 					continue
 				}
 			}
@@ -33,4 +34,13 @@ func (c *crawler) reseedBootstrapNodes(ctx context.Context) {
 
 		interval = c.reseedBootstrapNodesInterval
 	}
+}
+
+// UnmappedAddrPort converts a resolved address to a netip.AddrPort, unmapping IPv4-mapped IPv6 addresses.
+// net.UDPAddr.AddrPort keeps the 16-byte form a resolver can return for an IPv4 address (as the cgo resolver and
+// /etc/hosts lookups do), and the DHT socket is IPv4 only.
+func UnmappedAddrPort(addr *net.UDPAddr) netip.AddrPort {
+	addrPort := addr.AddrPort()
+
+	return netip.AddrPortFrom(addrPort.Addr().Unmap(), addrPort.Port())
 }

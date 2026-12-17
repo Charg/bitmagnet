@@ -64,16 +64,20 @@ func (s *socket) Receive(data []byte) (int, netip.AddrPort, error) {
 }
 
 func addrPortToSockaddr(addr netip.AddrPort) (unix.Sockaddr, error) {
-	if addr.Addr().Is4() {
+	// The socket is AF_INET, so an IPv4-mapped IPv6 address (::ffff:1.2.3.4)
+	// has to be sent as plain IPv4, or Sendto fails with EAFNOSUPPORT.
+	ip := addr.Addr().Unmap()
+
+	if ip.Is4() {
 		return &unix.SockaddrInet4{
-			Addr: addr.Addr().As4(),
+			Addr: ip.As4(),
 			Port: int(addr.Port()),
 		}, nil
 	}
 
-	if addr.Addr().Is6() {
+	if ip.Is6() {
 		return &unix.SockaddrInet6{
-			Addr: addr.Addr().As16(),
+			Addr: ip.As16(),
 			Port: int(addr.Port()),
 		}, nil
 	}

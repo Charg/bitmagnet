@@ -3,6 +3,8 @@ package dhtcrawler
 import (
 	"context"
 	"database/sql/driver"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/bitmagnet-io/bitmagnet/internal/database/dao"
@@ -164,35 +166,47 @@ func createTorrentModel(
 	var filesCount model.NullUint
 
 	filesStatus := model.FilesStatusSingle
-	if len(info.Files) > 0 {
-		filesStatus = model.FilesStatusMulti
-		filesCount = model.NewNullUint(uint(len(info.Files)))
-	}
 
 	files := make([]model.TorrentFile, 0, min(int(saveFilesThreshold), len(info.Files)))
 	seenPaths := make(map[string]struct{}, min(int(saveFilesThreshold), len(info.Files)))
 
-	for i, file := range info.Files {
-		if i >= int(saveFilesThreshold) {
-			filesStatus = model.FilesStatusOverThreshold
-			break
+	if len(info.Files) > 0 {
+		filesStatus = model.FilesStatusMulti
+		contentFiles := 0
+
+		for i, file := range info.Files {
+			// Padding files only align the next file to a piece boundary; they aren't part of the content, and hybrid
+			// v1/v2 torrents can have one after every file. They keep their index, so the indexes of the files kept
+			// still match the metainfo.
+			if isPaddingFile(file) {
+				continue
+			}
+
+			contentFiles++
+
+			if contentFiles > int(saveFilesThreshold) {
+				filesStatus = model.FilesStatusOverThreshold
+				continue
+			}
+
+			// Keep the first occurrence of a duplicate path, matching the old
+			// (info_hash, path) primary key behavior for malformed metadata.
+			path := file.DisplayPath(&info)
+			if _, ok := seenPaths[path]; ok {
+				continue
+			}
+
+			seenPaths[path] = struct{}{}
+
+			files = append(files, model.TorrentFile{
+				InfoHash: hash,
+				Index:    uint(i),
+				Path:     path,
+				Size:     uint(file.Length),
+			})
 		}
 
-		// Keep the first occurrence of a duplicate path, matching the old
-		// (info_hash, path) primary key behavior for malformed metadata.
-		path := file.DisplayPath(&info)
-		if _, ok := seenPaths[path]; ok {
-			continue
-		}
-
-		seenPaths[path] = struct{}{}
-
-		files = append(files, model.TorrentFile{
-			InfoHash: hash,
-			Index:    uint(i),
-			Path:     path,
-			Size:     uint(file.Length),
-		})
+		filesCount = model.NewNullUint(uint(contentFiles))
 	}
 
 	var pieces model.TorrentPieces
@@ -220,6 +234,25 @@ func createTorrentModel(
 			},
 		},
 	}, nil
+}
+
+// isPaddingFile reports whether a file is a padding file: one with the BEP 47 padding attribute, or named as BEP 47
+// (.pad/<length>) or BitComet (_____padding_file_*) name them, for clients that don't set the attribute.
+func isPaddingFile(file metainfo.FileInfo) bool {
+	if strings.Contains(file.Attr, "p") {
+		return true
+	}
+
+	path := file.BestPath()
+	if len(path) == 0 {
+		return false
+	}
+
+	if strings.HasPrefix(path[len(path)-1], "_____padding_file") {
+		return true
+	}
+
+	return len(path) >= 2 && path[len(path)-2] == ".pad" && path[len(path)-1] == strconv.FormatInt(file.Length, 10)
 }
 
 const classifyBatchSize = 100
